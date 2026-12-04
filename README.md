@@ -13,7 +13,7 @@ You get **APPROVE / REVIEW / DECLINE**, the reasons, and a signed 5-minute autho
 
 Your keys stay in your process. OMENZ never holds funds.
 
-Every answer lists its reasons and the evidence behind each one: the live quote, the matched x402 listing, and the screening result. To see real answers before paying anything, try any route free in AYNE (see "Try it free" below). A step-by-step walkthrough is at https://www.omenz.org/agents/.
+Every answer lists what passed, the reasons for any REVIEW or DECLINE, and a `checks` block with the evidence: the live-quote preflight, how many x402 listings the payee runs, the sanctions screening (list date included), TLS and domain age, and price comparables. To see real answers before paying anything, try any route free in AYNE (see "Try it free" below). A step-by-step walkthrough is at https://www.omenz.org/agents/.
 
 ## Prices (live OMENZ prices; the source of truth is https://www.omenz.org/api/tollbooth/v1/pricing-policy)
 
