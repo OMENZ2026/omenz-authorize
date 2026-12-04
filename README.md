@@ -13,6 +13,18 @@ You get **APPROVE / REVIEW / DECLINE**, the reasons, and a signed 5-minute autho
 
 Your keys stay in your process. OMENZ never holds funds.
 
+## Prices (live OMENZ prices; the source of truth is https://www.omenz.org/api/tollbooth/v1/pricing-policy)
+
+| Call | Over x402 (per call) | On prepaid credits |
+|---|---|---|
+| Authorize (`authorize`, `AuthorizedPayer`) | $0.002 | 2% of the payment checked, min $0.0003 |
+| Guard (`GuardPayer`, `guardFetch`) | $0.003 | 10 bps of the protected value, min $0.003, max $5 |
+| Checkout open / close (`CheckoutPayer`) | $0.002 per side | 1% of the purchase per side, min $0.0002 |
+| Send Check (`send_check`) | $0.005 | n/a |
+| Local checks (0.6.0) | free: no network call | free |
+
+Each route prices credits its own way, as listed above. Sections marked "NEW in x.y" say which version added a feature. All of them are current.
+
 ## NEW in 0.6.0: free local checks before the paid Guard
 
 `guardFetch` / `GuardPayer` now run five checks **inside your process** before calling OMENZ. They need no network and cost nothing:
@@ -163,19 +175,12 @@ First five minutes (try free, see the 402, pay with the x402 client, buy safely)
 AYNE, the OMENZ playzone, shows a sample authorization without paying:
 https://www.omenz.org/api/tollbooth/ayne/v1/authorize
 
-## Links
-
-- API and all tools: https://www.omenz.org/openapi.json
-- MCP: https://www.omenz.org/mcp
-- Pricing policy (errors are not charged): https://www.omenz.org/api/tollbooth/v1/pricing-policy
-
-MIT licensed. By OMENZ (https://omenz.org).
-
 ## Prepaid credits and Job Jackets (0.5.0)
 
 **Credits:** pay once, then check many payments with no per-check settlement (Authorize at 2% of the checked payment, min $0.0003).
 
 ```python
+import requests
 from omenz_authorize import Credits
 c = Credits.buy(paying_session, dollars=1)          # one $1 x402 payment; keep c.credit_key secret (shown once)
 res = c.authorize(requests.Session(), "https://api.example.com/x402/search", max_price_usd=0.05)
@@ -193,3 +198,11 @@ j.checkin(paying_session, worker="agent-7", state_patch={"done": ["inv-1"]}, che
 
 JS: `Credits.buy(payingFetch, 1)`, `credits.authorize(fetch, url)`, `Jacket.create(payingFetch, objective)`, `jacket.checkout(payingFetch, worker)`, `jacket.checkin(payingFetch, worker, { state_patch })`.
 Try both free first: pass `base="https://www.omenz.org/api/tollbooth/ayne/v1"` (tests/test_jacket_credits.py, tests/test_jacket.mjs).
+
+## Links
+
+- API and all tools: https://www.omenz.org/openapi.json
+- MCP: https://www.omenz.org/mcp
+- Pricing policy (errors are not charged): https://www.omenz.org/api/tollbooth/v1/pricing-policy
+
+MIT licensed. By OMENZ (https://omenz.org).
