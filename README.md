@@ -13,6 +13,8 @@ You get **APPROVE / REVIEW / DECLINE**, the reasons, and a signed 5-minute autho
 
 Your keys stay in your process. OMENZ never holds funds.
 
+Every answer lists its reasons and the evidence behind each one: the live quote, the matched x402 listing, and the screening result. To see real answers before paying anything, try any route free in AYNE (see "Try it free" below). A step-by-step walkthrough is at https://www.omenz.org/agents/.
+
 ## Prices (live OMENZ prices; the source of truth is https://www.omenz.org/api/tollbooth/v1/pricing-policy)
 
 | Call | Over x402 (per call) | On prepaid credits |
