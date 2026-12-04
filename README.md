@@ -13,6 +13,34 @@ You get **APPROVE / REVIEW / DECLINE**, the reasons, and a signed 5-minute autho
 
 Your keys stay in your process. OMENZ never holds funds.
 
+## NEW in 0.6.0: free local checks before the paid Guard
+
+`guardFetch` / `GuardPayer` now run five checks **inside your process** before calling OMENZ. They need no network and cost nothing:
+
+| Check | Option (JS / Python) | Stops |
+|---|---|---|
+| Duplicate | `dedupeSeconds` / `dedupe_seconds` (default 120) | a second attempt at the same method + URL + body (JSON compared by content, not key order) inside the window (retry loops) |
+| Block list | `blockHosts` / `block_hosts` | hosts you never pay |
+| Allow list | `allowHosts` / `allow_hosts` | any host not on your list |
+| Price cap | `maxPriceUsd` / `max_price_usd` | a price over your max. Checked on your quote before Guard, and again on the seller's real price once Guard reports it, before paying |
+| Daily cap | `dailyCapUsd` / `daily_cap_usd` | target prices in this process past your daily cap. Checked on your quoted price before Guard, and again on the seller's real price once Guard reports it, before paying (OMENZ fees not counted) |
+
+A local stop throws `GuardStopped` with `source: "local"` and `fee_usd: 0`, and OMENZ is never called. A call that passes all five still goes through the paid Guard. Over x402 that is **$0.003 per call**. On prepaid credits it is priced by value instead: 10 bps of the protected value, min $0.003, max $5. Only the server checks the payee's identity and track record, your on-chain duplicate history, price changes, delivery, and settlement rescue.
+
+Notes:
+- A payment attempt that throws (timeout, network error) still counts toward the duplicate window, even if it may not have settled, because a blind retry is exactly what this check is meant to stop.
+- A server STOP does not count, so you can fix the problem and retry.
+- The daily cap counts every payment attempt, including one that threw. That keeps the cap on the safe side.
+- If the seller's real price (reported by Guard) is over your max or would exceed your daily cap, the seller is not paid. That stop has `source: "local_after_guard"`, because the Guard call was already made and charged.
+- In JS, only plain objects, arrays, strings and URLSearchParams get a content key. FormData, Blob, streams, buffers and other class instances skip the local duplicate check. The server Guard still checks duplicates.
+- The duplicate and daily-cap memory lasts for this process only. For a cap shared across processes, use a Shared Budget (`budgetId`).
+
+```js
+const buy = guardFetch(fetchWithPayment, { payer: myWallet, maxPriceUsd: 0.05, dailyCapUsd: 2, allowHosts: ["api.example.com"] });
+```
+
+**Building OMENZ into your agent?** Ask hello@omenz.org for $5 of free Guard calls (prepaid credit).
+
 ## NEW in 0.4.0: Send Check before your agent sends money
 
 `send_check()` / `sendCheck()` calls OMENZ Send Check ($0.005) before your agent sends USDC or ETH on Base:
@@ -32,7 +60,7 @@ await sendCheck(fetchWithPayment, { to: "0xRecipient", amount: 25, asset: "USDC"
 
 ## NEW in 0.3.0: Transaction Guard: the OMENZ commerce control plane in one wrapper
 
-`guardFetch` / `GuardPayer` run every payment your agent makes through **one OMENZ call before money moves** (`POST /v1/guard`, $0.05):
+`guardFetch` / `GuardPayer` run every payment your agent makes through **one OMENZ call before money moves** (`POST /v1/guard`, $0.003):
 - budget authorized
 - counterparty checked
 - **duplicate payment** checked (OMENZ records + your on-chain history)
@@ -46,7 +74,7 @@ If the paid request **throws** (timeout or network error), it calls **Settlement
 
 Don't know which seller to use? Pass `{ need: "token price" }`. The OMENZ Market job desk picks the working provider and guards it.
 
-Larger purchases on prepaid credits are value-priced at **10 bps of the protected value** (min $0.01, max $5).
+Larger purchases on prepaid credits are value-priced at **10 bps of the protected value** (min $0.003, max $5).
 
 ```js
 import { guardFetch } from "omenz-authorize/js/index.js";

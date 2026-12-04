@@ -122,15 +122,80 @@ export class GuardStopped extends Error {
   }
 }
 
+// 0.4.0 free local pre-checks (no network, no fee). A failure throws GuardStopped with source "local" and costs nothing.
+// Every call that passes still goes through the paid OMENZ Guard.
+export class LocalChecks {
+  constructor({ dedupeSeconds = 120, allowHosts, blockHosts, maxPriceUsd, dailyCapUsd, clock } = {}) {
+    this.dedupeSeconds = dedupeSeconds || 0; this.maxPriceUsd = maxPriceUsd; this.dailyCapUsd = dailyCapUsd;
+    this.allow = allowHosts ? new Set(allowHosts.map((h) => h.toLowerCase())) : null;
+    this.block = new Set((blockHosts || []).map((h) => h.toLowerCase()));
+    this.clock = clock || (() => Date.now() / 1000);
+    this.seen = new Map(); this.spent = 0; this.day = null;
+  }
+  static canon(v) {   // canonical JSON: keys sorted at every depth (nested fields count)
+    if (Array.isArray(v)) return `[${v.map((x) => LocalChecks.canon(x)).join(",")}]`;
+    if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${LocalChecks.canon(v[k])}`).join(",")}}`;
+    return JSON.stringify(v) ?? "null";
+  }
+  static key(method, url, body) {
+    const head = `${method.toUpperCase()} ${url}`;
+    if (body === undefined || body === null) return `${head} N`;
+    let b = body;
+    if (typeof URLSearchParams !== "undefined" && b instanceof URLSearchParams) b = b.toString();
+    else if (typeof b === "object" && !Array.isArray(b) && Object.getPrototypeOf(b) !== Object.prototype)
+      return null;   // FormData, Blob, streams, buffers: no reliable content key, so no local dedupe (the server Guard still checks)
+    if (typeof b === "string") { try { return `${head} J${LocalChecks.canon(JSON.parse(b))}`; } catch { return `${head} S${b}`; } }
+    return `${head} J${LocalChecks.canon(b)}`;   // JSON null -> "Jnull", distinct from no body
+  }
+  check(method, url, body, quotedPriceUsd) {
+    const now = this.clock();
+    let host = "";
+    try { host = new URL(url).hostname.toLowerCase(); } catch {}
+    const stop = (why) => ({ decision: "STOP", source: "local", reasons: [why], fee_usd: 0 });
+    if (this.block.has(host)) return stop(`host ${host} is on your block list`);
+    if (this.allow && !this.allow.has(host)) return stop(`host ${host} is not on your allow list`);
+    const q = quotedPriceUsd === undefined || quotedPriceUsd === null ? null : Number(quotedPriceUsd);
+    if (q !== null && this.maxPriceUsd != null && q > Number(this.maxPriceUsd)) return stop(`quoted $${q} is over your max $${this.maxPriceUsd}`);
+    const day = new Date(now * 1000).toISOString().slice(0, 10);
+    if (day !== this.day) { this.day = day; this.spent = 0; }
+    if (q !== null && this.dailyCapUsd != null && this.spent + q > Number(this.dailyCapUsd))
+      return stop(`daily cap $${this.dailyCapUsd} would be exceeded (spent $${Math.round(this.spent * 1e6) / 1e6} today in this process)`);
+    this.seen = new Map([...this.seen].filter(([, t]) => now - t < this.dedupeSeconds));
+    const k = LocalChecks.key(method, url, body);
+    if (k !== null && this.dedupeSeconds && this.seen.has(k))
+      return stop(`duplicate: the same ${method.toUpperCase()} to this URL with the same body was paid ${Math.floor(now - this.seen.get(k))}s ago (window ${this.dedupeSeconds}s)`);
+    return null;
+  }
+  overCap(priceUsd) {   // after Guard reports the seller's real price: max price, then daily cap
+    if (priceUsd === undefined || priceUsd === null) return null;
+    let why = null;
+    if (this.maxPriceUsd != null && Number(priceUsd) > Number(this.maxPriceUsd)) why = `the seller's price $${priceUsd} is over your max $${this.maxPriceUsd}`;
+    else if (this.dailyCapUsd != null && this.spent + Number(priceUsd) > Number(this.dailyCapUsd))
+      why = `daily cap $${this.dailyCapUsd} would be exceeded by the seller's price $${priceUsd} (spent $${Math.round(this.spent * 1e6) / 1e6} today in this process)`;
+    return why ? { decision: "STOP", source: "local_after_guard", note: "the Guard call itself was charged; the seller was not paid", reasons: [why] } : null;
+  }
+  record(method, url, body, priceUsd) {
+    const k = LocalChecks.key(method, url, body);
+    if (k !== null) this.seen.set(k, this.clock());
+    if (priceUsd !== undefined && priceUsd !== null) this.spent += Number(priceUsd);
+  }
+}
+
 export function guardFetch(payingFetch, opts = {}) {
-  const { payer, maxPriceUsd, budgetId, budgetKey, agent, allowCaution = false, creditId, creditKey, base = OMENZ_V1, onEvent } = opts;
+  const { payer, maxPriceUsd, budgetId, budgetKey, agent, allowCaution = false, creditId, creditKey, base = OMENZ_V1, onEvent,
+    dedupeSeconds = 120, allowHosts, blockHosts, dailyCapUsd } = opts;
+  const local = new LocalChecks({ dedupeSeconds, allowHosts, blockHosts, maxPriceUsd, dailyCapUsd });
   const credit = creditId && creditKey ? { "x-credit-id": creditId, "x-credit-key": creditKey } : null;
   const hdr = { ...(budgetKey ? { "x-budget-key": budgetKey } : {}), ...(credit || {}) };
   const call = (path, body) => omenz(payingFetch, `${base}/${path}`, body, hdr);
   return async function buy(target, init = {}) {
+    if (target instanceof URL) target = target.href;
     const { purpose, quotedPriceUsd, ...fetchInit } = init;
     let g;
+    const method = (fetchInit.method || "GET").toUpperCase();
     if (typeof target === "string") {
+      const bad = local.check(method, target, fetchInit.body, quotedPriceUsd);
+      if (bad) { if (onEvent) await onEvent("guard", bad); throw new GuardStopped(bad); }   // free: no OMENZ call, no fee
       g = await call(credit ? "guard/credit" : "guard", { url: target, method: (fetchInit.method || "GET").toUpperCase(), payer,
         max_price_usd: maxPriceUsd, quoted_price_usd: quotedPriceUsd, budget_id: budgetId, agent, purpose });
     } else {
@@ -141,6 +206,12 @@ export function guardFetch(payingFetch, opts = {}) {
     }
     if (onEvent) await onEvent("guard", g);
     if (g.decision === "STOP" || (g.decision === "CAUTION" && !allowCaution)) throw new GuardStopped(g);
+    // an attempt counts even if it throws: a blind retry is exactly what dedupe stops
+    if (typeof target === "string") {
+      const late = local.overCap(g.pay.amount_usd);   // the quote can be lower than the seller's real price
+      if (late) { late.guard = g; if (onEvent) await onEvent("guard", late); throw new GuardStopped(late); }
+    }
+    if (typeof target === "string") local.record(method, target, fetchInit.body, g.pay.amount_usd ?? quotedPriceUsd);
     let response;
     try {
       response = await payingFetch(g.pay.url, fetchInit);
@@ -160,7 +231,6 @@ export function guardFetch(payingFetch, opts = {}) {
     return { response, data, guard: g, receipt };
   };
 }
-
 
 export const SEND_CHECK_URL = "https://www.omenz.org/api/tollbooth/v1/send/check";
 

@@ -136,6 +136,75 @@ class GuardStopped(Exception):
         self.result = result
 
 
+class LocalChecks:
+    """0.4.0 free local pre-checks (no network, no fee). Run before the paid Guard call; a failure raises GuardStopped
+    with source "local" and costs nothing. Every call that passes still goes through the paid OMENZ Guard."""
+
+    def __init__(self, dedupe_seconds=120, allow_hosts=None, block_hosts=None, max_price_usd=None, daily_cap_usd=None, clock=None):
+        import time as _t
+        self.dedupe_seconds, self.max_price_usd, self.daily_cap_usd = dedupe_seconds or 0, max_price_usd, daily_cap_usd
+        self.allow = {h.lower() for h in allow_hosts} if allow_hosts else None
+        self.block = {h.lower() for h in (block_hosts or [])}
+        self.clock = clock or _t.time
+        self.seen, self.spent, self.day = {}, 0.0, None
+
+    @staticmethod
+    def _key(method, url, body):
+        import hashlib
+        import json as _j
+        if body is None:
+            return hashlib.sha256(f"{method.upper()} {url} <no body>".encode()).hexdigest()
+        if isinstance(body, (str, bytes)):
+            try:
+                body = _j.loads(body)  # a JSON string is keyed by content, not key order
+            except Exception:
+                if isinstance(body, bytes):  # binary: key by exact bytes (no lossy decode)
+                    return hashlib.sha256(f"{method.upper()} {url} B".encode() + body).hexdigest()
+        raw = _j.dumps(body, sort_keys=True, default=str)  # JSON null -> "null", distinct from no body
+        return hashlib.sha256(f"{method.upper()} {url} {raw}".encode()).hexdigest()
+
+    def check(self, method, url, body=None, quoted_price_usd=None):
+        """-> None if OK, else a STOP result dict. Nothing is recorded here: call record() once the payment is attempted."""
+        from urllib.parse import urlparse
+        import time as _t
+        now = self.clock()
+        host = (urlparse(url).hostname or "").lower()
+        stop = lambda why: {"decision": "STOP", "source": "local", "reasons": [why], "fee_usd": 0}  # noqa: E731
+        if host in self.block:
+            return stop(f"host {host} is on your block list")
+        if self.allow is not None and host not in self.allow:
+            return stop(f"host {host} is not on your allow list")
+        if quoted_price_usd is not None and self.max_price_usd is not None and float(quoted_price_usd) > float(self.max_price_usd):
+            return stop(f"quoted ${quoted_price_usd} is over your max ${self.max_price_usd}")
+        day = _t.strftime("%Y-%m-%d", _t.gmtime(now))
+        if day != self.day:
+            self.day, self.spent = day, 0.0
+        if quoted_price_usd is not None and self.daily_cap_usd is not None and self.spent + float(quoted_price_usd) > float(self.daily_cap_usd):
+            return stop(f"daily cap ${self.daily_cap_usd} would be exceeded (spent ${round(self.spent, 6)} today in this process)")
+        k = self._key(method, url, body)
+        self.seen = {x: t for x, t in self.seen.items() if now - t < self.dedupe_seconds}
+        if self.dedupe_seconds and k in self.seen:
+            return stop(f"duplicate: the same {method.upper()} to this URL with the same body was paid {int(now - self.seen[k])}s ago (window {self.dedupe_seconds}s)")
+        return None
+
+    def over_cap(self, price_usd):
+        """After the Guard reports the seller's real price: STOP result if it is over your max price or would exceed the daily cap."""
+        if price_usd is None:
+            return None
+        why = None
+        if self.max_price_usd is not None and float(price_usd) > float(self.max_price_usd):
+            why = f"the seller's price ${price_usd} is over your max ${self.max_price_usd}"
+        elif self.daily_cap_usd is not None and self.spent + float(price_usd) > float(self.daily_cap_usd):
+            why = f"daily cap ${self.daily_cap_usd} would be exceeded by the seller's price ${price_usd} (spent ${round(self.spent, 6)} today in this process)"
+        return {"decision": "STOP", "source": "local_after_guard", "note": "the Guard call itself was charged; the seller was not paid", "reasons": [why]} if why else None
+
+    def record(self, method, url, body=None, price_usd=None):
+        """A payment to this target was attempted: count it for duplicates and the daily cap."""
+        self.seen[self._key(method, url, body)] = self.clock()
+        if price_usd is not None:
+            self.spent += float(price_usd)
+
+
 class GuardPayer:
     """Every payment: POST /v1/guard (budget, seller, price, duplicate, economics, delivery) -> pay only on GO ->
     checkout/close (verified settlement + delivery + signed receipt). A paid request that raises triggers Settlement
@@ -147,10 +216,12 @@ class GuardPayer:
     """
 
     def __init__(self, session, payer=None, max_price_usd=None, budget_id=None, budget_key=None, agent=None,
-                 allow_caution=False, credit_id=None, credit_key=None, base=OMENZ_V1, on_event=None):
+                 allow_caution=False, credit_id=None, credit_key=None, base=OMENZ_V1, on_event=None,
+                 dedupe_seconds=120, allow_hosts=None, block_hosts=None, daily_cap_usd=None):
         self.session, self.payer, self.max_price_usd, self.budget_id, self.agent = session, payer, max_price_usd, budget_id, agent
         self.allow_caution, self.base, self.on_event = allow_caution, base, on_event
         self.credit = bool(credit_id and credit_key)
+        self.local = LocalChecks(dedupe_seconds, allow_hosts, block_hosts, max_price_usd, daily_cap_usd)
         self.headers = {**({"X-Budget-Key": budget_key} if budget_key else {}),
                         **({"X-Credit-Id": credit_id, "X-Credit-Key": credit_key} if self.credit else {})}
 
@@ -168,7 +239,13 @@ class GuardPayer:
             self.on_event(kind, x)
 
     def request(self, method="GET", url=None, need=None, purpose=None, quoted_price_usd=None, **kwargs):
+        url = str(url) if url is not None else None  # URL-like objects (yarl, httpx.URL, pathlib-style) -> string
         if url:
+            body = kwargs.get("json", kwargs.get("data"))
+            bad = self.local.check(method, url, body, quoted_price_usd)
+            if bad:  # free: no OMENZ call, no fee
+                self._ev("guard", bad)
+                raise GuardStopped(bad)
             g = self._call("guard/credit" if self.credit else "guard", {"url": url, "method": method.upper(), "payer": self.payer,
                            "max_price_usd": self.max_price_usd, "quoted_price_usd": quoted_price_usd, "budget_id": self.budget_id,
                            "agent": self.agent, "purpose": purpose})
@@ -185,6 +262,14 @@ class GuardPayer:
         if g.get("decision") == "STOP" or (g.get("decision") == "CAUTION" and not self.allow_caution):
             raise GuardStopped(g)
         pay = g["pay"]
+        if url:
+            late = self.local.over_cap(pay.get("amount_usd"))  # the quote can be lower than the seller's real price
+            if late:
+                late["guard"] = g
+                self._ev("guard", late)
+                raise GuardStopped(late)
+            # an attempt counts even if it throws: a blind retry is exactly what dedupe stops
+            self.local.record(method, url, kwargs.get("json", kwargs.get("data")), pay.get("amount_usd", quoted_price_usd))
         try:
             resp = self.session.request(method, pay["url"], **kwargs)
         except Exception as e:
