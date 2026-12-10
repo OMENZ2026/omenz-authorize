@@ -13,6 +13,8 @@ Works with whatever x402 client you already use. Pass a requests-compatible sess
 No keys leave your process. OMENZ never sees your private key and never holds funds.
 """
 from .client import AuthorizedPayer, AuthorizationDeclined, AuthorizationNeedsReview, authorize, CheckoutPayer, CheckoutStopped, GuardPayer, GuardStopped, LocalChecks, send_check, SendStopped, Credits, Jacket
+from .pay_once import PayOnce, PayOnceError, PaymentRefused, PaymentInProgress, PaymentUncertain, AlreadyPaid, x402_signer, base_chain_state, omenz_chain_state
 
-__all__ = ["AuthorizedPayer", "AuthorizationDeclined", "AuthorizationNeedsReview", "authorize", "CheckoutPayer", "CheckoutStopped", "GuardPayer", "GuardStopped", "LocalChecks", "send_check", "SendStopped", "Credits", "Jacket"]
-__version__ = "0.6.0"
+__all__ = ["AuthorizedPayer", "AuthorizationDeclined", "AuthorizationNeedsReview", "authorize", "CheckoutPayer", "CheckoutStopped", "GuardPayer", "GuardStopped", "LocalChecks", "send_check", "SendStopped", "Credits", "Jacket",
+           "PayOnce", "PayOnceError", "PaymentRefused", "PaymentInProgress", "PaymentUncertain", "AlreadyPaid", "x402_signer", "base_chain_state", "omenz_chain_state"]
+__version__ = "0.7.0"

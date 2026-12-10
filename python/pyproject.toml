@@ -4,11 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omenz-authorize"
-version = "0.6.0"
+version = "0.7.0"
 description = "Run OMENZ Authorize (APPROVE/REVIEW/DECLINE + signed authorization) before every x402 payment your agent makes."
 requires-python = ">=3.9"
 license = { text = "MIT" }
 keywords = ["x402", "agents", "payments", "authorization", "usdc", "base"]
+
+[project.optional-dependencies]
+payonce = ["requests", "x402[evm]>=2.27"]
 
 [project.urls]
 Homepage = "https://omenz.org"

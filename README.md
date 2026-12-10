@@ -27,6 +27,76 @@ Every answer lists what passed, the reasons for any REVIEW or DECLINE, and a `ch
 
 Each route prices credits its own way, as listed above. Sections marked "NEW in x.y" say which version added a feature. All of them are current.
 
+## NEW in 0.7.0: PayOnce (Python, free): retries resend the same payment
+
+Your agent pays, the connection drops, it retries. A normal x402 client signs a **new** payment on the retry, so the seller can be paid twice. `PayOnce` signs **once per `purchase_id`**, saves the signed payment to a local file before sending it, and resends that same payment on every retry. USDC can settle one signed authorization only once.
+
+It runs in your process. No OMENZ call, no fee, no account.
+
+**Every worker that can make the same purchase must use the same `store` file, on one machine.** Two different store files can both pay.
+
+```bash
+pip install "omenz-authorize[payonce] @ git+https://github.com/OMENZ2026/omenz-authorize#subdirectory=python"
+```
+
+```python
+import os, time
+from eth_account import Account
+from x402 import x402ClientSync
+from x402.mechanisms.evm.exact import ExactEvmScheme
+from omenz_authorize import PayOnce, PaymentUncertain, PaymentInProgress, PaymentRefused, AlreadyPaid, x402_signer
+
+client = x402ClientSync().register("eip155:8453", ExactEvmScheme(Account.from_key(os.environ["AGENT_WALLET_KEY"])))
+buyer = PayOnce(x402_signer(client), max_price_usd=0.05, store="payments.db")
+
+resp = None
+for attempt in range(4):
+    try:
+        resp = buyer.request("order-1042", "POST", "https://api.example.com/x402/search", json={"q": "x"})
+        break
+    except (PaymentUncertain, PaymentInProgress):
+        time.sleep(2 ** attempt)       # safe to retry: the SAME payment is resent
+    except AlreadyPaid as e:
+        print("already done", e.record)
+        break
+    except PaymentRefused as e:
+        print("no payment was sent by this call:", e)
+        break
+# resp is None: look at buyer.status("order-1042") before doing anything else
+```
+
+`purchase_id` ("order-1042") is yours: use one stable id per purchase, such as an order, task or job id. **To buy the same thing again on purpose, use a new id.**
+
+| You get | Meaning | Do this |
+|---|---|---|
+| a response | the seller answered with success after getting the payment, or no payment was needed | check its status and use it. A success answer is the seller's word, not proof of settlement |
+| `PaymentUncertain` | the payment was sent, but no success came back | call again with the same id |
+| `PaymentInProgress` | another worker is signing this purchase | wait a moment, call again |
+| `AlreadyPaid` | the seller already answered this id with success | use the result you saved (PayOnce does not store responses) |
+| `PaymentRefused` | this call sent no payment: over your max, wrong network, or the id was used with another method, URL, body or `headers=` (login and tracing headers may change) | read the message |
+
+`buyer.status(purchase_id)` returns `None` if the id is unknown, or a dict: `state` (`SIGNING`, `SENT` = sent or about to be, no success yet, `PAID` = the seller answered with success), `payer`, `pay_to`, `amount_usd`, `nonce`, `valid_before`, `sends`, `payment_response`.
+
+**Stuck on `PaymentUncertain`?** You can sign a new payment only after the old one has expired **and** is still unused, both read from the same Base block. `release` refuses in every other case, and your computer's clock doesn't matter:
+
+```python
+from omenz_authorize import base_chain_state
+buyer.release("order-1042", base_chain_state())     # free, through a public Base RPC; pass your own rpc_url for production
+```
+
+No RPC? `omenz_chain_state(paying_session)` asks OMENZ Settlement Status instead ($0.005).
+
+**Limits**
+- x402 v2, `exact` scheme, USDC on Base only.
+- The `store` file must be on a local disk, not a network drive. Workers on different machines are not coordinated.
+- It uses its own plain `requests` session. Sessions that pay, resend or hook by themselves are refused.
+- It only covers payments made through `PayOnce`. A new `purchase_id` is a new payment.
+- If you delete the store, it forgets what was paid, and the same id can be paid again.
+- The store holds signed payments and is never cleaned up for you. Keep it private and out of git.
+- It does not judge the seller. Use Guard (below) for that.
+
+**Tested:** `tests/test_pay_once.py` uses real SDK signatures against a local seller: lost answers, restarts, re-billing, a tampered signature, and 8 processes racing for one purchase. No funded payment has been run through it yet.
+
 ## NEW in 0.6.0: free local checks before the paid Guard
 
 `guardFetch` / `GuardPayer` now run five checks **inside your process** before calling OMENZ. They need no network and cost nothing:
