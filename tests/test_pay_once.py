@@ -125,6 +125,8 @@ check("seller re-bills 3 times: still one signature", k == "PaymentUncertain" an
 
 log = []; b = fresh("caps", log)
 check("over max price refused unsigned", err(lambda: b.request("x", "GET", U + "/dear"))[0] == "PaymentRefused" and not log)
+check("max price never rounds up", all(err(lambda: fresh(f"cap{m}", max_price_usd=m).request("m", "GET", U + "/ok"))[0] == w for m, w in ((0.003, None), (0.0029995, "PaymentRefused"))))
+b = fresh("caps", log)
 check("other network refused unsigned", err(lambda: b.request("y", "GET", U + "/eth"))[0] == "PaymentRefused" and not log)
 check("free answer returned, nothing recorded", b.request("z", "GET", U + "/free").status_code == 200 and b.status("z") is None)
 check("redirect is not followed with a payment", err(lambda: b.request("rd", "GET", U + "/redir"))[0] == "PaymentUncertain" and len(H.sent) == 1)

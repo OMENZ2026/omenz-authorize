@@ -27,9 +27,57 @@ Every answer lists what passed, the reasons for any REVIEW or DECLINE, and a `ch
 
 Each route prices credits its own way, as listed above. Sections marked "NEW in x.y" say which version added a feature. All of them are current.
 
+## NEW in 0.8.0: PayOnce for Node (free)
+
+The same protection as PayOnce for Python (next section), for Node 22.13 or newer: **for each `purchaseId`, one signed payment is saved to a local file before it is sent, and every retry resends that one.** No OMENZ call, no fee, no account.
+
+**Every worker that can make the same purchase must use the same `store` file, on one machine.** Two different store files can both pay. Don't share a store between Python and Node.
+
+```bash
+npm install github:OMENZ2026/omenz-authorize @x402/core @x402/evm viem
+```
+
+```js
+import { setTimeout as sleep } from "node:timers/promises";
+import { x402Client } from "@x402/core/client";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
+import { privateKeyToAccount } from "viem/accounts";
+import { PayOnce, x402Signer } from "omenz-authorize/pay-once";
+
+const client = new x402Client().register("eip155:8453", new ExactEvmScheme(privateKeyToAccount(process.env.AGENT_WALLET_KEY)));
+const buyer = new PayOnce(x402Signer(client), { maxPriceUsd: 0.05, store: "payments.db" });
+
+let resp = null;
+for (let attempt = 0; attempt < 4 && !resp; attempt++) {
+  try {
+    resp = await buyer.request("order-1042", "https://api.example.com/x402/search", { method: "POST", json: { q: "x" } });
+  } catch (e) {
+    if (e.name === "PaymentUncertain" || e.name === "PaymentInProgress") await sleep(1000 * 2 ** attempt);   // safe to retry: the SAME payment is resent
+    else if (e.name === "AlreadyPaid") { console.log("already done", e.record); break; }
+    else throw e;   // PaymentRefused and bad input: this call sent no payment
+  }
+}
+// resp is null: look at buyer.status("order-1042") before doing anything else
+```
+
+`request` takes `method`, `headers`, `json` or `body` (string, bytes, URLSearchParams) and `timeoutMs` (default 60000). Anything else is refused. It returns a normal `Response`. A success answer is the seller's word, not proof of settlement.
+
+The errors mean the same as in the Python table below. **To buy the same thing again on purpose, use a new id.** A payment stuck on `PaymentUncertain` can be released for one new signature only after it expired unused, both read from the same Base block:
+
+```js
+import { baseChainState } from "omenz-authorize/pay-once";
+await buyer.release("order-1042", baseChainState());   // free public Base RPC; pass your own URL for production
+```
+
+`buyer.status(id)` returns `null` or `{ state, payer, payTo, amountUsd, nonce, validBefore, sends, paymentResponse }`. An id is tied to its method, URL, body and headers (login and tracing headers may change). Using it for anything else is refused, and so is passing your own payment header.
+
+**Limits:** x402 v2, `exact`, USDC on Base only. The store must be on a local disk. If you delete it, the same id can be paid again. It holds signed payments and is never cleaned up for you, so keep it private and out of git. PayOnce uses Node's global `fetch`: don't replace that with one that pays by itself.
+
+**Tested:** `tests/test_pay_once.mjs`, real SDK signatures against a local seller: lost, cut-off and timed-out answers, restarts, re-billing, altered signatures, and 8 processes racing for one purchase. No funded payment has been run through it yet.
+
 ## NEW in 0.7.0: PayOnce (Python, free): retries resend the same payment
 
-Your agent pays, the connection drops, it retries. A normal x402 client signs a **new** payment on the retry, so the seller can be paid twice. `PayOnce` signs **once per `purchase_id`**, saves the signed payment to a local file before sending it, and resends that same payment on every retry. USDC can settle one signed authorization only once.
+Your agent pays, the connection drops, it retries. A normal x402 client signs a **new** payment on the retry, so the seller can be paid twice. `PayOnce` keeps **one signed payment per `purchase_id`**, saves it to a local file before sending it, and resends that same payment on every retry. (If a signer stalls and another worker takes over, the late signature is thrown away unsent.) USDC can settle one signed authorization only once.
 
 It runs in your process. No OMENZ call, no fee, no account.
 

@@ -1,4 +1,4 @@
-"""PayOnce (0.7.0): one purchase, one signature. Free, runs in your process, no OMENZ call.
+"""PayOnce: one purchase, one payment sent. Free, runs in your process, no OMENZ call.
 
 An agent that times out and retries through a normal x402 client signs a NEW payment, so the seller can be paid twice.
 PayOnce holds the signing step: it signs once per purchase_id, saves that signed payment to a local SQLite file BEFORE
@@ -76,7 +76,7 @@ class PayOnce:
         self.session = session or requests.Session()
         self._plain_session()
         self.sign, self.store, self.claim_seconds, self.clock = sign, str(store), claim_seconds, clock
-        self.max_micros = int(round(float(max_price_usd) * 1_000_000))
+        self.max_micros = int(float(max_price_usd) * 1_000_000 + 1e-6)  # never rounds your maximum up
         if not os.path.exists(self.store):
             os.close(os.open(self.store, os.O_CREAT | os.O_RDWR, 0o600))
         with self._db() as db:

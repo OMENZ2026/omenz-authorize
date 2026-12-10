@@ -17,4 +17,4 @@ from .pay_once import PayOnce, PayOnceError, PaymentRefused, PaymentInProgress, 
 
 __all__ = ["AuthorizedPayer", "AuthorizationDeclined", "AuthorizationNeedsReview", "authorize", "CheckoutPayer", "CheckoutStopped", "GuardPayer", "GuardStopped", "LocalChecks", "send_check", "SendStopped", "Credits", "Jacket",
            "PayOnce", "PayOnceError", "PaymentRefused", "PaymentInProgress", "PaymentUncertain", "AlreadyPaid", "x402_signer", "base_chain_state", "omenz_chain_state"]
-__version__ = "0.7.0"
+__version__ = "0.8.0"
